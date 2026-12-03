@@ -9,7 +9,7 @@ Joins the public coordinator, leases 2^24-seed chunks, runs grind27, reports bac
 First run bootstraps itself: downloads engine.dat / panel_lm.f32 /
 english_quadgrams.txt / grind27.c from <server>/dl/ and compiles with cc/gcc/clang.
 """
-import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.request, ssl
+import argparse, hashlib, json, os, platform, shutil, subprocess, sys, time, urllib.request, ssl
 
 NEEDED = ["engine.dat", "panel_lm.f32", "english_quadgrams.txt", "grind27.c"]
 PREBUILT = "grind27-win64.exe"   # Windows x64 binary — no compiler needed
@@ -130,6 +130,158 @@ def register(server, wd, name, email):
     os.chmod(idpath, 0o600)
     return ident
 
+def fsha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def prebuilt_names():
+    """Prebuilt engine candidates for this platform, best first."""
+    if os.name == "nt":
+        return [PREBUILT]
+    if os.name == "posix" and platform.machine().lower() in ("x86_64", "amd64"):
+        return [PREBUILT_LINUX, PREBUILT_LINUX_MUSL]
+    return []
+
+def setup_engine(wd, server):
+    """Acquire + self-test the engine binary. Returns exe path.
+    Downloads the platform prebuilt if present, else compiles grind27.c."""
+    exe = os.path.join(wd, "grind27.exe" if os.name == "nt" else "grind27")
+    if os.name == "nt" and not os.path.exists(exe):
+        pre = os.path.join(wd, PREBUILT)
+        if not os.path.exists(pre):
+            try:
+                print(f"[*] downloading prebuilt {PREBUILT} ...")
+                fetch(f"{server}/dl/{PREBUILT}", pre)
+            except Exception:
+                pass
+        if os.path.exists(pre):
+            shutil.copyfile(pre, exe)
+            print("[*] using prebuilt Windows engine (no compiler needed)")
+            for dll in VC_DLLS:          # VC++ runtime — bundled so no redist install needed
+                dpath = os.path.join(wd, dll)
+                if not os.path.exists(dpath):
+                    try:
+                        fetch(f"{server}/dl/{dll}", dpath)
+                    except Exception:
+                        pass
+    used_prebuilt_linux = False
+    if os.name == "posix" and platform.machine().lower() in ("x86_64", "amd64"):
+        # Linux x86_64: prefer a prebuilt static binary; fall back to compiling
+        for cand in (PREBUILT_LINUX, PREBUILT_LINUX_MUSL):
+            pre_lx = os.path.join(wd, cand)
+            if not os.path.exists(pre_lx):
+                try:
+                    print(f"[*] downloading prebuilt {cand} ...")
+                    fetch(f"{server}/dl/{cand}", pre_lx)
+                except Exception:
+                    continue
+            shutil.copyfile(pre_lx, exe)
+            os.chmod(exe, 0o755)
+            used_prebuilt_linux = True
+            print(f"[*] using prebuilt Linux engine {cand} (no compiler needed)")
+            break
+    if not os.path.exists(exe):
+        print("[*] compiling grind27 ...")
+        exe = build(wd)
+    if not selftest(exe, wd):
+        if used_prebuilt_linux:
+            print("[!] prebuilt Linux engine failed self-test — falling back to source build")
+            try:
+                os.remove(exe)
+            except OSError:
+                pass
+            exe = build(wd)
+            if not selftest(exe, wd):
+                sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
+                sys.exit(3)
+        else:
+            sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
+            sys.exit(3)
+    return exe
+
+def check_updates(server, wd):
+    """Poll /version once per chunk. Re-downloads changed engine inputs,
+    reinstalls the engine if grind27.c or the platform binary changed, and
+    hot-swaps worker.py itself when the server copy is newer.
+    Returns a new exe path if the engine was reinstalled, else None."""
+    try:
+        st, man = api(server, "/version")
+    except Exception:
+        return None
+    files = man.get("files") or {}
+    if not files:
+        return None
+    engine_dirty = False
+    for f in NEEDED:
+        want = files.get(f)
+        if not want:
+            continue
+        dest = os.path.join(wd, f)
+        if not os.path.exists(dest) or fsha(dest) != want:
+            print(f"[*] update: {f} changed on server — downloading")
+            try:
+                fetch(f"{server}/dl/{f}", dest)
+            except Exception as e:
+                print(f"[!] update fetch {f} failed: {e}")
+                continue
+            if f == "grind27.c":
+                engine_dirty = True
+    for cand in prebuilt_names():
+        want = files.get(cand)
+        if not want:
+            continue
+        dest = os.path.join(wd, cand)
+        if not os.path.exists(dest) or fsha(dest) != want:
+            try:
+                print(f"[*] update: {cand} changed on server — downloading")
+                fetch(f"{server}/dl/{cand}", dest)
+                engine_dirty = True
+            except Exception as e:
+                print(f"[!] update fetch {cand} failed: {e}")
+    new_exe = None
+    if engine_dirty:
+        exe = os.path.join(wd, "grind27.exe" if os.name == "nt" else "grind27")
+        bak = exe + ".bak"
+        try:
+            if os.path.exists(exe):
+                shutil.copyfile(exe, bak)
+            os.remove(exe)
+        except OSError:
+            pass
+        try:
+            new_exe = setup_engine(wd, server)
+            print("[*] engine updated and self-test passed")
+        except SystemExit:
+            if os.path.exists(bak):
+                shutil.copyfile(bak, exe)
+            print("[!] engine update failed self-test — kept previous engine")
+        except Exception as e:
+            if os.path.exists(bak):
+                shutil.copyfile(bak, exe)
+            print(f"[!] engine update failed: {e} — kept previous engine")
+        finally:
+            try:
+                os.remove(bak)
+            except OSError:
+                pass
+    # worker.py self-update: server copy wins, hot-swap + re-exec
+    wsha = files.get("worker.py")
+    selfp = os.path.abspath(__file__)
+    if wsha and os.path.exists(selfp) and fsha(selfp) != wsha:
+        try:
+            newp = os.path.join(wd, "worker_new.py")
+            fetch(f"{server}/dl/worker.py", newp)
+            if fsha(newp) == wsha:
+                print("[*] worker.py updated on server — restarting into new version")
+                subprocess.Popen([sys.executable, newp] + sys.argv[1:])
+                sys.exit(0)
+        except Exception as e:
+            print(f"[!] self-update failed: {e}")
+    return new_exe
+
 def specs():
     mem = ""
     try:
@@ -186,58 +338,7 @@ def main():
         if not os.path.exists(dest):
             print(f"[*] downloading {f} ...")
             fetch(f"{a.server.rstrip('/')}/dl/{f}", dest)
-    exe = os.path.join(wd, "grind27.exe" if os.name == "nt" else "grind27")
-    if os.name == "nt" and not os.path.exists(exe):
-        pre = os.path.join(wd, PREBUILT)
-        if not os.path.exists(pre):
-            try:
-                print(f"[*] downloading prebuilt {PREBUILT} ...")
-                fetch(f"{a.server.rstrip('/')}/dl/{PREBUILT}", pre)
-            except Exception:
-                pass
-        if os.path.exists(pre):
-            shutil.copyfile(pre, exe)
-            print("[*] using prebuilt Windows engine (no compiler needed)")
-            for dll in VC_DLLS:          # VC++ runtime — bundled so no redist install needed
-                dpath = os.path.join(wd, dll)
-                if not os.path.exists(dpath):
-                    try:
-                        fetch(f"{a.server.rstrip('/')}/dl/{dll}", dpath)
-                    except Exception:
-                        pass
-    used_prebuilt_linux = False
-    if os.name == "posix" and platform.machine().lower() in ("x86_64", "amd64"):
-        # Linux x86_64: prefer a prebuilt static binary; fall back to compiling
-        for cand in (PREBUILT_LINUX, PREBUILT_LINUX_MUSL):
-            pre_lx = os.path.join(wd, cand)
-            if not os.path.exists(pre_lx):
-                try:
-                    print(f"[*] downloading prebuilt {cand} ...")
-                    fetch(f"{a.server.rstrip('/')}/dl/{cand}", pre_lx)
-                except Exception:
-                    continue
-            shutil.copyfile(pre_lx, exe)
-            os.chmod(exe, 0o755)
-            used_prebuilt_linux = True
-            print(f"[*] using prebuilt Linux engine {cand} (no compiler needed)")
-            break
-    if not os.path.exists(exe):
-        print("[*] compiling grind27 ...")
-        exe = build(wd)
-    if not selftest(exe, wd):
-        if used_prebuilt_linux:
-            print("[!] prebuilt Linux engine failed self-test — falling back to source build")
-            try:
-                os.remove(exe)
-            except OSError:
-                pass
-            exe = build(wd)
-            if not selftest(exe, wd):
-                sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
-                sys.exit(3)
-        else:
-            sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
-            sys.exit(3)
+    exe = setup_engine(wd, a.server)
     print("[*] self-test OK — entering lease loop")
 
     sp = specs()
@@ -262,6 +363,9 @@ def main():
                 print("[*] no work, exiting"); return
             time.sleep(30); continue
         idle = 0
+        new_exe = check_updates(a.server, wd)
+        if new_exe:
+            exe = new_exe
         cid = lease["id"]
         plan = {"lane": cid, "reducer": lease["reducer"], "relation": lease["relation"],
                 "offset": lease.get("offset", 0), "from": lease["seed_start"],

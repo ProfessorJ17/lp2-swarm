@@ -14,9 +14,12 @@ import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.reque
 NEEDED = ["engine.dat", "panel_lm.f32", "english_quadgrams.txt", "grind27.c"]
 PREBUILT = "grind27-win64.exe"   # Windows x64 binary — no compiler needed
 
+UA = {"User-Agent": "LP2Swarm-Worker/1.0"}   # Cloudflare 403s the default Python-urllib UA
+
 def fetch(url, dest):
     tmp = dest + ".part"
-    with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, 1 << 20)
     os.replace(tmp, dest)
 
@@ -56,11 +59,12 @@ def selftest(exe, workdir):
 def api(server, path, data=None):
     url = server.rstrip("/") + path
     if data is None:
-        with urllib.request.urlopen(url, timeout=60) as r:
+        req = urllib.request.Request(url, headers=UA)
+        with urllib.request.urlopen(req, timeout=60) as r:
             body = r.read()
             return r.status, json.loads(body) if body else {}
-    req = urllib.request.Request(url, data=json.dumps(data).encode(),
-                                 headers={"Content-Type": "application/json"})
+    hdrs = dict(UA); hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=json.dumps(data).encode(), headers=hdrs)
     with urllib.request.urlopen(req, timeout=120) as r:
         return r.status, json.loads(r.read() or b"{}")
 
@@ -110,8 +114,15 @@ def specs():
             mem = f"{os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')/2**30:.0f}GB"
     except Exception:
         pass
-    return {"os": platform.platform(), "cpu": os.cpu_count(), "ram": mem,
-            "python": platform.python_version()}
+    cpu_name = ""
+    try:
+        cpu_name = platform.processor() or ""
+        if not cpu_name and os.name == "nt":
+            cpu_name = os.environ.get("PROCESSOR_IDENTIFIER", "")
+    except Exception:
+        pass
+    return {"os": platform.platform(), "cpu": os.cpu_count(), "cpu_name": cpu_name,
+            "ram": mem, "python": platform.python_version()}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -244,4 +255,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

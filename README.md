@@ -53,10 +53,17 @@ Linux/macOS:
 curl -sL https://raw.githubusercontent.com/ProfessorJ17/lp2-swarm/main/join.sh | bash -s -- https://lp2.caimeo-ai.online YOURTAG you@mail.com
 ```
 
-Windows PowerShell:
+Windows PowerShell (the `Set-ExecutionPolicy` prefix bypasses the default
+script-block — it only applies to that one PowerShell window):
 ```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
 irm https://raw.githubusercontent.com/ProfessorJ17/lp2-swarm/main/join.ps1 -OutFile $env:TEMP\lp2join.ps1
 & $env:TEMP\lp2join.ps1 -Server https://lp2.caimeo-ai.online -Name YOURTAG -Email you@mail.com
+```
+Or skip the script entirely — `worker.py` is pure Python:
+```powershell
+irm https://raw.githubusercontent.com/ProfessorJ17/lp2-swarm/main/worker.py -OutFile $env:TEMP\lp2worker.py
+python $env:TEMP\lp2worker.py --server https://lp2.caimeo-ai.online --name YOURTAG --email you@mail.com
 ```
 (Name/email may be omitted — you'll be prompted.)
 

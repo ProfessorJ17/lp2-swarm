@@ -247,7 +247,11 @@ def main():
         elapsed = time.time() - t0
 
         # engine must actually produce results — never report a fake "done"
-        st_path = os.path.join(rd, "STATUS.json")
+        # NOTE: engine's live file is STATUS.json.tmp; STATUS.json can stay
+        # frozen because rename() fails on Windows when dest exists. Prefer .tmp.
+        st_path = os.path.join(rd, "STATUS.json.tmp")
+        if not os.path.exists(st_path):
+            st_path = os.path.join(rd, "STATUS.json")
         engine_ok = (r is not None and getattr(r, "returncode", 1) == 0
                      and os.path.exists(st_path))
         if not engine_ok:
@@ -267,7 +271,6 @@ def main():
             continue
 
         best = 0.0; best_word = None; n_cand = 0; flagged = []; seeds_done = 0; cands = []
-        st_path = os.path.join(rd, "STATUS.json")
         if os.path.exists(st_path):
             try:
                 stj = json.load(open(st_path))
@@ -296,10 +299,20 @@ def main():
             except Exception: pass
 
         if seeds_done <= 0:
-            print(f"[!] {cid} engine produced no progress — reporting failure")
+            # engine exited 0 but reported no seeds — capture STATUS head for diagnosis
+            diag = "no STATUS.json"
+            for cand_path in (st_path, st_path + ".tmp"):
+                if os.path.exists(cand_path):
+                    try:
+                        raw = open(cand_path, encoding="utf-8", errors="replace").read()
+                        diag = f"{os.path.basename(cand_path)}: " + raw[:400].replace("\n", " ")
+                    except Exception as e:
+                        diag = f"read fail {e}"
+                    break
+            print(f"[!] {cid} engine produced no progress — reporting failure\n    {diag[:300]}")
             try:
                 api(a.server, "/report", {"chunk_id": cid, "token": token,
-                       "failed": True, "error": "engine produced no progress"})
+                       "failed": True, "error": "no progress: " + diag[:300]})
             except Exception:
                 pass
             shutil.rmtree(rd, ignore_errors=True)

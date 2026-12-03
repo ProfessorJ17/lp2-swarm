@@ -300,6 +300,7 @@ def specs():
             mem = f"{os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')/2**30:.0f}GB"
     except Exception:
         pass
+    os_str = platform.platform()
     cpu_name = ""
     try:
         if os.name == "nt":
@@ -308,13 +309,27 @@ def specs():
                                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
             cpu_name = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
             winreg.CloseKey(k)
+        else:
+            # Linux/macOS: prefer the distro pretty-name and cpuinfo model
+            try:
+                for line in open("/etc/os-release", encoding="utf-8", errors="replace"):
+                    if line.startswith("PRETTY_NAME="):
+                        os_str = line.split("=", 1)[1].strip().strip('"'); break
+            except Exception:
+                pass
+            try:
+                for line in open("/proc/cpuinfo", encoding="utf-8", errors="replace"):
+                    if line.startswith("model name") or line.startswith("Hardware"):
+                        cpu_name = line.split(":", 1)[1].strip(); break
+            except Exception:
+                pass
         if not cpu_name:
             cpu_name = platform.processor() or ""
         if not cpu_name and os.name == "nt":
             cpu_name = os.environ.get("PROCESSOR_IDENTIFIER", "")
     except Exception:
         pass
-    return {"os": platform.platform(), "cpu": os.cpu_count(), "cpu_name": cpu_name,
+    return {"os": os_str, "cpu": os.cpu_count(), "cpu_name": cpu_name,
             "ram": mem, "python": platform.python_version()}
 
 def main():

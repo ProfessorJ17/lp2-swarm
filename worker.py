@@ -222,6 +222,7 @@ def main():
                 "claim_bar": lease.get("claim_bar", 7.63)}
         plan_path = os.path.join(wd, f"plan_{cid}.json")
         rd = os.path.join(wd, f"rd_{cid}")
+        os.makedirs(rd, exist_ok=True)          # engine FATALs without it
         with open(plan_path, "w") as f:
             json.dump(plan, f)
         t0 = time.time()
@@ -232,9 +233,28 @@ def main():
                                 "--threads", str(a.threads), "--run-dir", rd],
                                cwd=wd, timeout=7200)
         except subprocess.TimeoutExpired:
-            print(f"[!] {cid} timed out — reporting partial/skip")
+            print(f"[!] {cid} timed out")
             r = None
         elapsed = time.time() - t0
+
+        # engine must actually produce results — never report a fake "done"
+        st_path = os.path.join(rd, "STATUS.json")
+        engine_ok = (r is not None and getattr(r, "returncode", 1) == 0
+                     and os.path.exists(st_path))
+        if not engine_ok:
+            err = ""
+            if r is not None:
+                err = ((r.stdout or "") + (r.stderr or ""))[-300:]
+            print(f"[!] {cid} engine failed rc={getattr(r,'returncode','?')} — reporting failure, chunk requeues")
+            try:
+                api(a.server, "/report", {"chunk_id": cid, "token": token,
+                       "failed": True, "error": err or "timeout/no STATUS.json"})
+            except Exception as e:
+                print(f"[!] failure report failed: {e}")
+            shutil.rmtree(rd, ignore_errors=True)
+            try: os.remove(plan_path)
+            except OSError: pass
+            continue
 
         best = 0.0; best_word = None; n_cand = 0; flagged = []; seeds_done = 0; cands = []
         st_path = os.path.join(rd, "STATUS.json")
@@ -265,11 +285,23 @@ def main():
             try: flagged.append(json.load(open(hc)))
             except Exception: pass
 
+        if seeds_done <= 0:
+            print(f"[!] {cid} engine produced no progress — reporting failure")
+            try:
+                api(a.server, "/report", {"chunk_id": cid, "token": token,
+                       "failed": True, "error": "engine produced no progress"})
+            except Exception:
+                pass
+            shutil.rmtree(rd, ignore_errors=True)
+            try: os.remove(plan_path)
+            except OSError: pass
+            continue
+
         rep = {"chunk_id": cid, "token": token, "worker": a.name,
                "email": a.email or None, "specs": sp,
                "best_pmax": best, "best_word": best_word, "n_candidates": n_cand,
                "flagged": flagged, "candidates": cands, "elapsed_s": round(elapsed, 1),
-               "seeds_done": seeds_done or (lease["seed_end"] - lease["seed_start"])}
+               "seeds_done": seeds_done}
         try:
             api(a.server, "/report", rep)
             print(f"[<] {cid} done best_pmax={best:.3f} cand={n_cand} "

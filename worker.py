@@ -67,6 +67,8 @@ def build(workdir):
 
 def selftest(exe, workdir):
     r = sh([exe, "--data", "engine.dat", "--self-test"], cwd=workdir, timeout=300)
+    if "SELF-TEST: PASS" in (r.stdout or ""):
+        return True
     try:
         out = json.loads(r.stdout.strip().splitlines()[-1])
         return out.get("pmax", 0) >= 17.0

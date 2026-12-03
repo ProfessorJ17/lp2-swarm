@@ -124,20 +124,28 @@ def specs():
         if os.name == "nt":
             import ctypes
             class M(ctypes.Structure):
-                _fields_ = [("l", ctypes.c_ulong), ("t", ctypes.c_ulonglong),
-                            ("a", ctypes.c_ulonglong), ("tp", ctypes.c_ulonglong),
-                            ("ap", ctypes.c_ulonglong), ("tv", ctypes.c_ulonglong),
-                            ("av", ctypes.c_ulonglong)]
-            m = M(); m.l = ctypes.sizeof(M)
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = M(); m.dwLength = ctypes.sizeof(M)
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-            mem = f"{m.t/2**30:.0f}GB"
+            mem = f"{m.ullTotalPhys/2**30:.0f}GB"
         else:
             mem = f"{os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')/2**30:.0f}GB"
     except Exception:
         pass
     cpu_name = ""
     try:
-        cpu_name = platform.processor() or ""
+        if os.name == "nt":
+            import winreg
+            k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                               r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+            cpu_name = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
+            winreg.CloseKey(k)
+        if not cpu_name:
+            cpu_name = platform.processor() or ""
         if not cpu_name and os.name == "nt":
             cpu_name = os.environ.get("PROCESSOR_IDENTIFIER", "")
     except Exception:

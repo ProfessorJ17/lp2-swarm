@@ -77,6 +77,16 @@ def selftest(exe, workdir):
                          f"{(r.stdout or '')[-400:]}\n{(r.stderr or '')[-400:]}\n")
         return False
 
+def jload_lenient(path):
+    """Engine emits Windows paths (C:\\...) unescaped in STATUS.json — invalid
+    JSON escapes. Retry with lone backslashes doubled."""
+    raw = open(path, encoding="utf-8", errors="replace").read()
+    try:
+        return json.loads(raw)
+    except Exception:
+        import re
+        return json.loads(re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', raw))
+
 def api(server, path, data=None):
     url = server.rstrip("/") + path
     if data is None:
@@ -273,7 +283,7 @@ def main():
         best = 0.0; best_word = None; n_cand = 0; flagged = []; seeds_done = 0; cands = []
         if os.path.exists(st_path):
             try:
-                stj = json.load(open(st_path))
+                stj = jload_lenient(st_path)
                 for w in stj.get("workers", []):
                     seeds_done += int(w.get("seeds_done", 0))
                     if (w.get("best_pmax") or 0) > best:

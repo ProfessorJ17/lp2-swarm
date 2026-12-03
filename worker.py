@@ -9,17 +9,33 @@ Joins the public coordinator, leases 2^24-seed chunks, runs grind27, reports bac
 First run bootstraps itself: downloads engine.dat / panel_lm.f32 /
 english_quadgrams.txt / grind27.c from <server>/dl/ and compiles with cc/gcc/clang.
 """
-import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.request
+import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.request, ssl
 
 NEEDED = ["engine.dat", "panel_lm.f32", "english_quadgrams.txt", "grind27.c"]
 PREBUILT = "grind27-win64.exe"   # Windows x64 binary — no compiler needed
 
 UA = {"User-Agent": "LP2Swarm-Worker/1.0"}   # Cloudflare 403s the default Python-urllib UA
+_UNVERIFIED = {"on": False}
+
+def _open(req, timeout):
+    """urlopen with one-time fallback to unverified TLS — some machines have
+    stale certifi bundles that reject the edge cert even though it's valid."""
+    if _UNVERIFIED["on"]:
+        return urllib.request.urlopen(req, timeout=timeout,
+                                      context=ssl._create_unverified_context())
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.URLError as e:
+        if "CERTIFICATE" in str(getattr(e, "reason", e)):
+            _UNVERIFIED["on"] = True
+            return urllib.request.urlopen(req, timeout=timeout,
+                                          context=ssl._create_unverified_context())
+        raise
 
 def fetch(url, dest):
     tmp = dest + ".part"
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+    with _open(req, 120) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, 1 << 20)
     os.replace(tmp, dest)
 
@@ -60,12 +76,12 @@ def api(server, path, data=None):
     url = server.rstrip("/") + path
     if data is None:
         req = urllib.request.Request(url, headers=UA)
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with _open(req, 60) as r:
             body = r.read()
             return r.status, json.loads(body) if body else {}
     hdrs = dict(UA); hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=json.dumps(data).encode(), headers=hdrs)
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with _open(req, 120) as r:
         return r.status, json.loads(r.read() or b"{}")
 
 def register(server, wd, name, email):

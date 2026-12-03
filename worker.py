@@ -13,6 +13,8 @@ import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.reque
 
 NEEDED = ["engine.dat", "panel_lm.f32", "english_quadgrams.txt", "grind27.c"]
 PREBUILT = "grind27-win64.exe"   # Windows x64 binary — no compiler needed
+PREBUILT_LINUX = "grind27-linux64"  # static Linux x86_64 binary — no compiler needed
+PREBUILT_LINUX_MUSL = "grind27-linux64-musl"  # musl-static variant (Alpine etc.)
 VC_DLLS = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "vcomp140.dll"]
 
 UA = {"User-Agent": "LP2Swarm-Worker/1.0"}   # Cloudflare 403s the default Python-urllib UA
@@ -203,12 +205,39 @@ def main():
                         fetch(f"{a.server.rstrip('/')}/dl/{dll}", dpath)
                     except Exception:
                         pass
+    used_prebuilt_linux = False
+    if os.name == "posix" and platform.machine().lower() in ("x86_64", "amd64"):
+        # Linux x86_64: prefer a prebuilt static binary; fall back to compiling
+        for cand in (PREBUILT_LINUX, PREBUILT_LINUX_MUSL):
+            pre_lx = os.path.join(wd, cand)
+            if not os.path.exists(pre_lx):
+                try:
+                    print(f"[*] downloading prebuilt {cand} ...")
+                    fetch(f"{a.server.rstrip('/')}/dl/{cand}", pre_lx)
+                except Exception:
+                    continue
+            shutil.copyfile(pre_lx, exe)
+            os.chmod(exe, 0o755)
+            used_prebuilt_linux = True
+            print(f"[*] using prebuilt Linux engine {cand} (no compiler needed)")
+            break
     if not os.path.exists(exe):
         print("[*] compiling grind27 ...")
         exe = build(wd)
     if not selftest(exe, wd):
-        sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
-        sys.exit(3)
+        if used_prebuilt_linux:
+            print("[!] prebuilt Linux engine failed self-test — falling back to source build")
+            try:
+                os.remove(exe)
+            except OSError:
+                pass
+            exe = build(wd)
+            if not selftest(exe, wd):
+                sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
+                sys.exit(3)
+        else:
+            sys.stderr.write("[!] self-test failed — engine may be broken; refusing to report junk\n")
+            sys.exit(3)
     print("[*] self-test OK — entering lease loop")
 
     sp = specs()

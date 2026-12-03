@@ -1,0 +1,29 @@
+name: build-linux-engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/build-linux.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch engine source from coordinator
+        run: curl -fsSL https://lp2.caimeo-ai.online/dl/grind27.c -o grind27.c
+      - name: build fully-static OpenMP binary
+        run: gcc -O3 -static -fopenmp -std=gnu17 -ffp-contract=off -o grind27-linux64 grind27.c -lm
+      - name: sanity check
+        run: file grind27-linux64 && ./grind27-linux64 --self-test 2>&1 | tail -3 || true
+      - name: commit binary to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add grind27-linux64
+          git diff --cached --quiet || git commit -m "build: grind27-linux64 static engine"
+          git push

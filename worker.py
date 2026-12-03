@@ -228,10 +228,11 @@ def main():
         t0 = time.time()
         print(f"[>] {cid} {lease['lane']} {lease['reducer']}/{lease['relation']} "
               f"[{lease['seed_start']}..{lease['seed_end']})")
+        env = dict(os.environ, GRIND27_S2_CONTROL_OK="1")  # S2 'exact' gate — control validated (check_s2 PASS), same as local sweep
         try:
             r = subprocess.run([exe, "--data", "engine.dat", "--plan", plan_path,
                                 "--threads", str(a.threads), "--run-dir", rd],
-                               cwd=wd, timeout=7200)
+                               cwd=wd, timeout=7200, env=env)
         except subprocess.TimeoutExpired:
             print(f"[!] {cid} timed out")
             r = None
@@ -254,6 +255,7 @@ def main():
             shutil.rmtree(rd, ignore_errors=True)
             try: os.remove(plan_path)
             except OSError: pass
+            time.sleep(15)                      # backoff — don't hot-loop a refused lane
             continue
 
         best = 0.0; best_word = None; n_cand = 0; flagged = []; seeds_done = 0; cands = []
@@ -295,6 +297,7 @@ def main():
             shutil.rmtree(rd, ignore_errors=True)
             try: os.remove(plan_path)
             except OSError: pass
+            time.sleep(15)
             continue
 
         rep = {"chunk_id": cid, "token": token, "worker": a.name,

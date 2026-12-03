@@ -13,6 +13,7 @@ import argparse, json, os, platform, shutil, subprocess, sys, time, urllib.reque
 
 NEEDED = ["engine.dat", "panel_lm.f32", "english_quadgrams.txt", "grind27.c"]
 PREBUILT = "grind27-win64.exe"   # Windows x64 binary — no compiler needed
+VC_DLLS = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "vcomp140.dll"]
 
 UA = {"User-Agent": "LP2Swarm-Worker/1.0"}   # Cloudflare 403s the default Python-urllib UA
 _UNVERIFIED = {"on": False}
@@ -70,6 +71,8 @@ def selftest(exe, workdir):
         out = json.loads(r.stdout.strip().splitlines()[-1])
         return out.get("pmax", 0) >= 17.0
     except Exception:
+        sys.stderr.write(f"[!] self-test output (rc={r.returncode}):\n"
+                         f"{(r.stdout or '')[-400:]}\n{(r.stderr or '')[-400:]}\n")
         return False
 
 def api(server, path, data=None):
@@ -173,6 +176,13 @@ def main():
         if os.path.exists(pre):
             shutil.copyfile(pre, exe)
             print("[*] using prebuilt Windows engine (no compiler needed)")
+            for dll in VC_DLLS:          # VC++ runtime — bundled so no redist install needed
+                dpath = os.path.join(wd, dll)
+                if not os.path.exists(dpath):
+                    try:
+                        fetch(f"{a.server.rstrip('/')}/dl/{dll}", dpath)
+                    except Exception:
+                        pass
     if not os.path.exists(exe):
         print("[*] compiling grind27 ...")
         exe = build(wd)

@@ -368,6 +368,11 @@ def main():
         except urllib.error.HTTPError as e:
             if e.code == 204:
                 lease = None
+            elif e.code == 429 or e.code >= 500:
+                # transient edge/origin failure (tunnel blip, coordinator
+                # restart) — back off and retry, never kill the worker
+                print(f"[!] lease HTTP {e.code} — retrying in 30s")
+                time.sleep(30); continue
             else:
                 raise
         except Exception as e:
@@ -386,6 +391,24 @@ def main():
                 "offset": lease.get("offset", 0), "from": lease["seed_start"],
                 "to": lease["seed_end"], "cand_bar": lease.get("cand_bar", 5.0),
                 "claim_bar": lease.get("claim_bar", 7.63)}
+        # seed_table lanes (e.g. wordlist string-seeds): fetch the key table
+        # once, then pass the filename through to the engine plan
+        if lease.get("seed_table"):
+            tbl = lease["seed_table"]
+            tpath = os.path.join(wd, tbl)
+            if not os.path.exists(tpath):
+                try:
+                    fetch(f"{a.server}/dl/{tbl}", tpath)
+                    print(f"[*] downloaded seed table {tbl}")
+                except Exception as e:
+                    print(f"[!] seed table fetch failed: {e} — reporting failure")
+                    try:
+                        api(a.server, "/report", {"chunk_id": cid, "token": token,
+                               "failed": True, "error": f"seed_table fetch: {e}"})
+                    except Exception:
+                        pass
+                    time.sleep(15); continue
+            plan["seed_table"] = tbl
         plan_path = os.path.join(wd, f"plan_{cid}.json")
         rd = os.path.join(wd, f"rd_{cid}")
         os.makedirs(rd, exist_ok=True)          # engine FATALs without it

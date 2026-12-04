@@ -409,6 +409,8 @@ def main():
                         pass
                     time.sleep(15); continue
             plan["seed_table"] = tbl
+        if lease.get("gen"):
+            plan["gen"] = lease["gen"]
         plan_path = os.path.join(wd, f"plan_{cid}.json")
         rd = os.path.join(wd, f"rd_{cid}")
         os.makedirs(rd, exist_ok=True)          # engine FATALs without it

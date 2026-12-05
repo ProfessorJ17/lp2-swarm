@@ -121,9 +121,23 @@ def register(server, wd, name, email):
     if not name:
         sys.stderr.write("[!] a solver name is required — pass --name or set LP2_NAME\n")
         sys.exit(2)
-    st, res = api(server, "/register", {"name": name, "email": email or None})
-    if st != 200 or not res.get("token"):
-        sys.stderr.write(f"[!] registration failed: {res}\n"); sys.exit(2)
+    # registration can hit transient timeouts/5xx while the coordinator is
+    # busy — retry with backoff instead of dying at startup
+    st = res = None
+    for attempt in range(60):
+        try:
+            st, res = api(server, "/register", {"name": name, "email": email or None})
+            if st == 200 and res.get("token"):
+                break
+            if st and st < 500:
+                sys.stderr.write(f"[!] registration failed: {res}\n"); sys.exit(2)
+        except Exception as e:
+            res = {"error": str(e)}
+        wait = min(60, 5 * (attempt + 1))
+        print(f"[!] register retry {attempt + 1}/60 in {wait}s: {res}")
+        time.sleep(wait)
+    else:
+        sys.stderr.write(f"[!] registration failed after retries: {res}\n"); sys.exit(2)
     ident = {"token": res["token"], "name": res["name"], "email": res.get("email")}
     with open(idpath, "w") as f:
         json.dump(ident, f)
